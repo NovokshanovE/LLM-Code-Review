@@ -80,6 +80,7 @@ function App() {
   const [taskText, setTaskText] = useState("");
   const [styleText, setStyleText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [rerunningId, setRerunningId] = useState("");
   const [error, setError] = useState("");
 
   const selectedReview = useMemo(() => reviews.find((review) => review.id === selectedId) ?? reviews[0], [reviews, selectedId]);
@@ -172,6 +173,24 @@ function App() {
       await loadReviews();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось отменить прогон.");
+    }
+  }
+
+  async function rerunReview(review: Review) {
+    setError("");
+    setRerunningId(review.id);
+    try {
+      const response = await fetch(`/api/reviews/${review.id}/rerun`, { method: "POST" });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.error ?? "Не удалось повторить прогон.");
+      }
+      setSelectedId(body.id);
+      await loadReviews();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось повторить прогон.");
+    } finally {
+      setRerunningId("");
     }
   }
 
@@ -321,6 +340,10 @@ function App() {
                 <h2>{selectedReview.branch}</h2>
               </div>
               <div className="header-actions">
+                <button className="secondary-button" type="button" disabled={rerunningId === selectedReview.id} onClick={() => rerunReview(selectedReview)}>
+                  {rerunningId === selectedReview.id ? <RefreshCw size={16} className="spin" /> : <RotateCcw size={16} />}
+                  Повторить прогон
+                </button>
                 {activeStatuses.has(selectedReview.status) ? (
                   <button className="danger-button" type="button" onClick={() => cancelReview(selectedReview)}>
                     <XCircle size={16} />

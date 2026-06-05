@@ -32,6 +32,7 @@ cp config/models.example.json config/models.local.json
 - `REVIEW_PLATFORM_ROOT` - абсолютный путь к этому репозиторию.
 - `MODELS_CONFIG_HOST` - путь к локальному конфигу моделей проекта.
 - `RUNNER_SSH_PATH` - путь к SSH-ключам, если репозитории клонируются по SSH.
+- `RUNNER_USER` - UID:GID локального пользователя, например `1000:1000`, чтобы Docker runner не создавал root-owned artifacts.
 
 Файлы `.env` и `config/models.local.json` игнорируются Git и не должны попадать в публичный репозиторий.
 
@@ -61,6 +62,7 @@ Backend читает:
 - `RUNNER_NETWORK`, по умолчанию `bridge`
 - `RUNNER_CERTS_PATH`, опциональный путь к host trust store
 - `RUNNER_SSH_PATH`, опциональный путь к SSH-конфигу/ключам
+- `RUNNER_USER`, опциональный `UID:GID` для короткоживущих runner-контейнеров
 - `RUNNER_GIT_SSL_VERIFY`, по умолчанию `true`
 - `WORKER_CONCURRENCY`, количество параллельных worker-ов, по умолчанию `1`
 - `MODELS_CONFIG`, путь к конфигу моделей внутри backend-контейнера
@@ -89,6 +91,7 @@ Backend читает:
 - `GET /api/models` - список моделей из конфига проекта.
 - `GET /api/reviews` - история ревью.
 - `GET /api/reviews/{id}` - отчет и статус.
+- `POST /api/reviews/{id}/rerun` - повторный запуск с теми же repo/branch/base/model и входными данными.
 - `POST /api/reviews/{id}/cancel` - отмена активного или ожидающего прогона.
 - `DELETE /api/reviews/{id}` - удаление завершенного/отмененного прогона и его artifacts.
 - `POST /api/reviews/cleanup?days=30` - удаление завершенных/ошибочных/отмененных прогонов старше указанного числа дней.
@@ -113,6 +116,7 @@ Backend читает:
 - `cancelled` - прогон отменен пользователем.
 
 Лог выполнения runner-а хранится отдельно от итогового Markdown-отчета и отображается в секции `Лог выполнения`.
+Склонированный репозиторий, `diff.patch` и `tree.txt` используются только во время выполнения прогона и удаляются после подготовки данных для модели или при завершении с ошибкой/отменой. В истории остаются параметры запуска, входные данные, лог runner-а и итоговый отчет в MongoDB.
 
 ## UI
 

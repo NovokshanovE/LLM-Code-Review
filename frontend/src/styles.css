@@ -141,6 +141,11 @@ textarea {
   cursor: pointer;
 }
 
+.secondary-button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .danger-button,
 .icon-button {
   display: inline-flex;

@@ -29,17 +29,21 @@ type DockerRunner struct {
 	network   string
 	certsPath string
 	sshPath   string
+	user      string
 	sslVerify bool
 }
 
-func NewDockerRunner(image, root, network, certsPath, sshPath string, sslVerify bool) *DockerRunner {
-	return &DockerRunner{image: image, root: root, network: network, certsPath: certsPath, sshPath: sshPath, sslVerify: sslVerify}
+func NewDockerRunner(image, root, network, certsPath, sshPath, user string, sslVerify bool) *DockerRunner {
+	return &DockerRunner{image: image, root: root, network: network, certsPath: certsPath, sshPath: sshPath, user: user, sslVerify: sslVerify}
 }
 
 func (r *DockerRunner) Prepare(ctx context.Context, reviewID, repoURL, branch, baseBranch string, onStage func(Stage) error, onLog func(string) error) (Snapshot, error) {
 	workDir := filepath.Join(r.root, reviewID)
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return Snapshot{}, fmt.Errorf("create review workdir: %w", err)
+	}
+	if err := os.Chmod(workDir, 0o777); err != nil {
+		return Snapshot{}, fmt.Errorf("allow runner workdir writes: %w", err)
 	}
 
 	if err := cleanWorkDir(workDir); err != nil {
@@ -147,6 +151,8 @@ func cleanWorkDir(workDir string) error {
 		filepath.Join(workDir, "repo"),
 		filepath.Join(workDir, "diff.patch"),
 		filepath.Join(workDir, "tree.txt"),
+		filepath.Join(workDir, ".runner-passwd"),
+		filepath.Join(workDir, ".runner-group"),
 	}
 	for _, path := range paths {
 		if err := os.RemoveAll(path); err != nil {
@@ -157,11 +163,19 @@ func cleanWorkDir(workDir string) error {
 }
 
 func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map[string]string, script string) (string, error) {
+	identityMounts, err := runnerIdentityMounts(workDir, r.user)
+	if err != nil {
+		return "", err
+	}
 	args := []string{
 		"run", "--rm",
 		"--entrypoint", "/bin/sh",
 		"-v", workDir + ":/work",
 		"-w", "/work",
+	}
+	args = append(args, identityMounts...)
+	if r.user != "" {
+		args = append(args, "--user", r.user)
 	}
 	for key, value := range env {
 		args = append(args, "-e", key+"="+value)
@@ -174,8 +188,9 @@ func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map
 	}
 	if r.sshPath != "" {
 		args = append(args,
-			"-v", r.sshPath+":/root/.ssh:ro",
-			"-e", "GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=no",
+			"-v", r.sshPath+":/tmp/.ssh:ro",
+			"-e", "HOME=/tmp",
+			"-e", "GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null",
 		)
 	}
 	args = append(args, r.image, "-c", script)
@@ -189,4 +204,32 @@ func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map
 		return string(output), fmt.Errorf("run repository container: %w: %s", err, string(output))
 	}
 	return string(output), nil
+}
+
+func runnerIdentityMounts(workDir, user string) ([]string, error) {
+	if user == "" {
+		return nil, nil
+	}
+	uid, gid, ok := strings.Cut(user, ":")
+	if !ok {
+		gid = uid
+	}
+	if uid == "" || gid == "" || strings.ContainsAny(uid+gid, "\n\r:") {
+		return nil, fmt.Errorf("RUNNER_USER must be UID or UID:GID")
+	}
+
+	passwdPath := filepath.Join(workDir, ".runner-passwd")
+	groupPath := filepath.Join(workDir, ".runner-group")
+	passwd := fmt.Sprintf("runner:x:%s:%s:runner:/tmp:/bin/sh\n", uid, gid)
+	group := fmt.Sprintf("runner:x:%s:\n", gid)
+	if err := os.WriteFile(passwdPath, []byte(passwd), 0o644); err != nil {
+		return nil, fmt.Errorf("write runner passwd file: %w", err)
+	}
+	if err := os.WriteFile(groupPath, []byte(group), 0o644); err != nil {
+		return nil, fmt.Errorf("write runner group file: %w", err)
+	}
+	return []string{
+		"-v", passwdPath + ":/etc/passwd:ro",
+		"-v", groupPath + ":/etc/group:ro",
+	}, nil
 }

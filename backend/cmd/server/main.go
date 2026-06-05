@@ -46,7 +46,7 @@ func main() {
 	api := httpapi.NewServer(
 		cfg,
 		store,
-		runner.NewDockerRunner(cfg.RunnerImage, cfg.ReviewsRoot, cfg.RunnerNetwork, cfg.RunnerCertsPath, cfg.RunnerSSHPath, cfg.RunnerGitSSLVerify),
+		runner.NewDockerRunner(cfg.RunnerImage, cfg.ReviewsRoot, cfg.RunnerNetwork, cfg.RunnerCertsPath, cfg.RunnerSSHPath, cfg.RunnerUser, cfg.RunnerGitSSLVerify),
 		agent.NewOpenAICompatibleAgent(),
 		logger,
 	)

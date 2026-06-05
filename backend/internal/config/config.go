@@ -17,6 +17,7 @@ type Config struct {
 	RunnerNetwork      string
 	RunnerCertsPath    string
 	RunnerSSHPath      string
+	RunnerUser         string
 	RunnerGitSSLVerify bool
 	WorkerConcurrency  int
 	ModelsConfig       string
@@ -42,6 +43,7 @@ func Load() (Config, error) {
 		RunnerNetwork:      getenv("RUNNER_NETWORK", "bridge"),
 		RunnerCertsPath:    getenv("RUNNER_CERTS_PATH", ""),
 		RunnerSSHPath:      getenv("RUNNER_SSH_PATH", ""),
+		RunnerUser:         getenv("RUNNER_USER", ""),
 		RunnerGitSSLVerify: getenv("RUNNER_GIT_SSL_VERIFY", "true") != "false",
 		WorkerConcurrency:  getenvInt("WORKER_CONCURRENCY", 1),
 		ModelsConfig:       getenv("MODELS_CONFIG", "./config/models.json"),

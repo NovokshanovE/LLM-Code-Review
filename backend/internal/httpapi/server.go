@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/reviews", s.handleListReviews)
 	mux.HandleFunc("POST /api/reviews", s.handleCreateReview)
 	mux.HandleFunc("GET /api/reviews/{id}", s.handleGetReview)
+	mux.HandleFunc("POST /api/reviews/{id}/rerun", s.handleRerunReview)
 	mux.HandleFunc("POST /api/reviews/{id}/cancel", s.handleCancelReview)
 	mux.HandleFunc("DELETE /api/reviews/{id}", s.handleDeleteReview)
 	mux.HandleFunc("POST /api/reviews/cleanup", s.handleCleanupReviews)
@@ -84,6 +85,44 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, review)
+}
+
+func (s *Server) handleRerunReview(w http.ResponseWriter, r *http.Request) {
+	source, err := s.store.GetReview(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	model, ok := s.cfg.FindModel(source.Model.ProviderID, source.Model.ModelID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown model %s/%s", source.Model.ProviderID, source.Model.ModelID))
+		return
+	}
+
+	now := time.Now().UTC()
+	review := domain.Review{
+		ID:         fmt.Sprintf("%d", now.UnixNano()),
+		RepoURL:    source.RepoURL,
+		Branch:     source.Branch,
+		BaseBranch: source.BaseBranch,
+		Task:       source.Task,
+		StyleFiles: source.StyleFiles,
+		Model: domain.ModelRef{
+			ProviderID: model.ProviderID,
+			ModelID:    model.ModelID,
+			Label:      model.Label,
+		},
+		Status:    domain.ReviewStatusQueued,
+		RunnerLog: []string{"Review job enqueued from previous run. Waiting for worker."},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.store.CreateReview(r.Context(), review); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, review)
 }
 
 func (s *Server) handleCancelReview(w http.ResponseWriter, r *http.Request) {
@@ -290,6 +329,9 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 	ctx, cancel := context.WithTimeout(parent, reviewTimeout)
 	s.registerActiveReview(id, cancel)
 	defer func() {
+		if err := s.removeReviewArtifacts(id); err != nil {
+			s.logger.Error("cleanup review artifacts", "id", id, "error", err)
+		}
 		s.unregisterActiveReview(id)
 		cancel()
 	}()
@@ -334,6 +376,10 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 		if err != nil {
 			s.markFailed(ctx, id, err)
 		}
+		return
+	}
+	if err := s.removeReviewArtifacts(id); err != nil {
+		s.markFailed(ctx, id, err)
 		return
 	}
 	if err := s.store.MarkStatus(ctx, id, domain.ReviewStatusReviewing); err != nil {
