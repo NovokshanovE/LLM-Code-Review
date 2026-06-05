@@ -86,7 +86,7 @@ func buildPrompt(review domain.Review, snapshot runner.Snapshot) string {
 	b.WriteString(review.BaseBranch)
 	b.WriteString("\n\n# YouTrack task\n\n")
 	b.WriteString(review.Task.Content)
-	b.WriteString("\n\n# Team style files\n\n")
+	b.WriteString("\n\n# Code style files\n\n")
 	for _, file := range review.StyleFiles {
 		b.WriteString("## ")
 		b.WriteString(file.Name)

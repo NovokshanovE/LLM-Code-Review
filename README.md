@@ -6,6 +6,7 @@
 
 - Go backend с REST API.
 - MongoDB для истории review jobs и markdown-отчетов.
+- Mongo-backed worker queue для фоновой обработки прогонов.
 - Docker runner: backend запускает контейнер, клонирует репозиторий, переключается на review-ветку и собирает diff всей ветки относительно merge-base с `baseBranch`.
 - OpenAI-compatible агент: берет endpoint/model из локального конфига проекта и возвращает отчет в Markdown.
 - React/Vite frontend: запуск ревью, загрузка YouTrack `.md`, загрузка style `.md`, история и красивый просмотр отчета.
@@ -61,6 +62,7 @@ Backend читает:
 - `RUNNER_CERTS_PATH`, опциональный путь к host trust store
 - `RUNNER_SSH_PATH`, опциональный путь к SSH-конфигу/ключам
 - `RUNNER_GIT_SSL_VERIFY`, по умолчанию `true`
+- `WORKER_CONCURRENCY`, количество параллельных worker-ов, по умолчанию `1`
 - `MODELS_CONFIG`, путь к конфигу моделей внутри backend-контейнера
 
 Реальные локальные пути, внутренние Git/LLM-адреса и параметры VPN/SSH задаются через `.env`.
@@ -98,7 +100,7 @@ Backend читает:
 
 ## Статусы прогона
 
-- `queued` - задача создана и ожидает старта фоновой обработки.
+- `queued` - задача создана и ожидает, пока worker заберет ее из Mongo-backed queue.
 - `cloning` - runner клонирует review-ветку.
 - `fetching_base` - runner загружает base branch.
 - `diffing` - runner вычисляет merge-base и diff всей ветки.

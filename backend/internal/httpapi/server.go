@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -16,6 +18,13 @@ import (
 	"review-platform/backend/internal/domain"
 	"review-platform/backend/internal/runner"
 	"review-platform/backend/internal/storage"
+)
+
+const (
+	workerPollInterval = 2 * time.Second
+	workerLockTimeout  = 10 * time.Minute
+	workerHeartbeat    = 30 * time.Second
+	reviewTimeout      = 30 * time.Minute
 )
 
 type Server struct {
@@ -37,30 +46,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/reviews", s.handleCreateReview)
 	mux.HandleFunc("GET /api/reviews/{id}", s.handleGetReview)
 	return withCORS(mux)
-}
-
-func (s *Server) ResumeActiveReviews(ctx context.Context) error {
-	reviews, err := s.store.ListActiveReviews(ctx)
-	if err != nil {
-		return err
-	}
-	for _, review := range reviews {
-		model, ok := s.cfg.FindModel(review.Model.ProviderID, review.Model.ModelID)
-		if !ok {
-			if markErr := s.store.MarkFailed(ctx, review.ID, fmt.Sprintf("unknown model %s/%s", review.Model.ProviderID, review.Model.ModelID)); markErr != nil {
-				return markErr
-			}
-			continue
-		}
-		if err := s.store.AppendRunnerLog(ctx, review.ID, "Backend startup picked up unfinished review job."); err != nil {
-			return err
-		}
-		go s.runReview(review.ID, model)
-	}
-	if len(reviews) > 0 {
-		s.logger.Info("resumed active reviews", "count", len(reviews))
-	}
-	return nil
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +120,7 @@ func (s *Server) handleCreateReview(w http.ResponseWriter, r *http.Request) {
 			Label:      model.Label,
 		},
 		Status:    domain.ReviewStatusQueued,
-		RunnerLog: []string{"Review job created. Waiting for background execution."},
+		RunnerLog: []string{"Review job enqueued. Waiting for worker."},
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -144,13 +129,76 @@ func (s *Server) handleCreateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.runReview(review.ID, model)
 	writeJSON(w, http.StatusAccepted, review)
 }
 
-func (s *Server) runReview(id string, model config.Model) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+func (s *Server) StartWorkers(ctx context.Context, count int) {
+	if count < 1 {
+		count = 1
+	}
+	for index := range count {
+		workerID := fmt.Sprintf("%s-%d-%d", hostname(), os.Getpid(), index+1)
+		go s.workerLoop(ctx, workerID)
+	}
+}
+
+func (s *Server) workerLoop(ctx context.Context, workerID string) {
+	ticker := time.NewTicker(workerPollInterval)
+	defer ticker.Stop()
+
+	for {
+		if s.claimAndRun(ctx, workerID) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) claimAndRun(ctx context.Context, workerID string) bool {
+	review, err := s.store.ClaimNextReview(ctx, workerID, time.Now().UTC().Add(-workerLockTimeout))
+	if errors.Is(err, storage.ErrNoQueuedReview) {
+		return false
+	}
+	if err != nil {
+		s.logger.Error("claim review job", "worker", workerID, "error", err)
+		return false
+	}
+
+	model, ok := s.cfg.FindModel(review.Model.ProviderID, review.Model.ModelID)
+	if !ok {
+		message := fmt.Sprintf("unknown model %s/%s", review.Model.ProviderID, review.Model.ModelID)
+		s.logger.Error("review model not found", "worker", workerID, "id", review.ID, "model", message)
+		if err := s.store.MarkFailed(ctx, review.ID, message); err != nil {
+			s.logger.Error("mark review failed", "worker", workerID, "id", review.ID, "error", err)
+		}
+		return true
+	}
+
+	if err := s.store.AppendRunnerLog(ctx, review.ID, fmt.Sprintf("Worker %s claimed review job.", workerID)); err != nil {
+		s.logger.Error("append runner log", "worker", workerID, "id", review.ID, "error", err)
+		return true
+	}
+	s.runReview(ctx, workerID, review.ID, model)
+	return true
+}
+
+func hostname() string {
+	name, err := os.Hostname()
+	if err != nil || name == "" {
+		return "review-worker"
+	}
+	return name
+}
+
+func (s *Server) runReview(parent context.Context, workerID, id string, model config.Model) {
+	ctx, cancel := context.WithTimeout(parent, reviewTimeout)
 	defer cancel()
+	stopHeartbeat := s.startLockHeartbeat(ctx, workerID, id)
+	defer stopHeartbeat()
 
 	review, err := s.store.GetReview(ctx, id)
 	if err != nil {
@@ -167,6 +215,10 @@ func (s *Server) runReview(id string, model config.Model) {
 		return s.store.AppendRunnerLog(ctx, id, entry)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			s.logger.Info("review interrupted", "id", id, "error", ctx.Err())
+			return
+		}
 		s.markFailed(ctx, id, err)
 		return
 	}
@@ -180,6 +232,10 @@ func (s *Server) runReview(id string, model config.Model) {
 	}
 	report, err := s.agent.Review(ctx, model, review, snapshot)
 	if err != nil {
+		if ctx.Err() != nil {
+			s.logger.Info("review interrupted", "id", id, "error", ctx.Err())
+			return
+		}
 		s.markFailed(ctx, id, err)
 		return
 	}
@@ -190,6 +246,27 @@ func (s *Server) runReview(id string, model config.Model) {
 	if err := s.store.MarkDone(ctx, id, report); err != nil {
 		s.logger.Error("mark review done", "id", id, "error", err)
 	}
+}
+
+func (s *Server) startLockHeartbeat(ctx context.Context, workerID, id string) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(workerHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := s.store.RefreshLock(ctx, id, workerID); err != nil {
+					s.logger.Error("refresh review lock", "worker", workerID, "id", id, "error", err)
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func reviewStatusFromRunnerStage(stage runner.Stage) domain.ReviewStatus {

@@ -22,6 +22,7 @@ services:
       RUNNER_CERTS_PATH: "${RUNNER_CERTS_PATH:-}"
       RUNNER_SSH_PATH: "${RUNNER_SSH_PATH:-}"
       RUNNER_GIT_SSL_VERIFY: "${RUNNER_GIT_SSL_VERIFY:-true}"
+      WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-1}"
       MODELS_CONFIG: "/config/models.json"
     ports:
       - "${API_PORT:-8080}:8080"

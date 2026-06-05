@@ -38,6 +38,9 @@ type Review struct {
 	RunnerLog   []string       `bson:"runner_log" json:"runnerLog"`
 	ReportMD    string         `bson:"report_md" json:"reportMd"`
 	Error       string         `bson:"error,omitempty" json:"error,omitempty"`
+	LockedBy    string         `bson:"locked_by,omitempty" json:"lockedBy,omitempty"`
+	LockedAt    *time.Time     `bson:"locked_at,omitempty" json:"lockedAt,omitempty"`
+	Attempts    int            `bson:"attempts" json:"attempts"`
 	CreatedAt   time.Time      `bson:"created_at" json:"createdAt"`
 	UpdatedAt   time.Time      `bson:"updated_at" json:"updatedAt"`
 	CompletedAt *time.Time     `bson:"completed_at,omitempty" json:"completedAt,omitempty"`

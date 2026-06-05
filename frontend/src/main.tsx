@@ -49,12 +49,12 @@ const statusLabel: Record<ReviewStatus, string> = {
 const activeStatuses = new Set<ReviewStatus>(["queued", "running", "cloning", "fetching_base", "diffing", "reviewing"]);
 
 const statusDescription: Record<ReviewStatus, string> = {
-  queued: "Backend создал прогон и ожидает старта фоновой обработки.",
+  queued: "Прогон лежит в Mongo-backed queue и ожидает свободного worker-а.",
   running: "Задача выполняется.",
   cloning: "Runner клонирует репозиторий и переключается на ветку.",
   fetching_base: "Runner загружает base branch для расчета diff всей ветки.",
   diffing: "Runner вычисляет merge-base и собирает diff.",
-  reviewing: "Модель анализирует diff, задачу и правила команды.",
+  reviewing: "Модель анализирует diff, задачу и стиль кода.",
   done: "Отчет готов.",
   failed: "Прогон завершился ошибкой."
 };
@@ -223,15 +223,15 @@ function App() {
           </label>
           <label className="file-field">
             <Upload size={18} />
-            <span>{styleFiles.length > 0 ? `${styleFiles.length} style file(s)` : "Стиль команды (.md)"}</span>
+            <span>{styleFiles.length > 0 ? `${styleFiles.length} style file(s)` : "Стиль кода (.md)"}</span>
             <input type="file" accept=".md,text/markdown" multiple onChange={(event) => setStyleFiles(Array.from(event.target.files ?? []))} />
           </label>
           <label>
-            Стиль команды
+            Стиль кода
             <textarea
               value={styleText}
               onChange={(event) => setStyleText(event.target.value)}
-              placeholder="Можно описать правила команды вручную"
+              placeholder="Можно описать правила стиля кода вручную"
               rows={4}
             />
           </label>
@@ -296,7 +296,7 @@ function App() {
                     </details>
                   ))
                 ) : (
-                  <div className="muted-note">Стиль команды для этого прогона не задавался.</div>
+                  <div className="muted-note">Стиль кода для этого прогона не задавался.</div>
                 )}
               </div>
             </section>

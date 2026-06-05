@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -17,6 +18,7 @@ type Config struct {
 	RunnerCertsPath    string
 	RunnerSSHPath      string
 	RunnerGitSSLVerify bool
+	WorkerConcurrency  int
 	ModelsConfig       string
 	Models             []Model
 }
@@ -41,6 +43,7 @@ func Load() (Config, error) {
 		RunnerCertsPath:    getenv("RUNNER_CERTS_PATH", ""),
 		RunnerSSHPath:      getenv("RUNNER_SSH_PATH", ""),
 		RunnerGitSSLVerify: getenv("RUNNER_GIT_SSL_VERIFY", "true") != "false",
+		WorkerConcurrency:  getenvInt("WORKER_CONCURRENCY", 1),
 		ModelsConfig:       getenv("MODELS_CONFIG", "./config/models.json"),
 	}
 
@@ -57,6 +60,18 @@ func getenv(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func getenvInt(key string, fallback int) int {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 {
+		return fallback
+	}
+	return parsed
 }
 
 type modelsConfig struct {

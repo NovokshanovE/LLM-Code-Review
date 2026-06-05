@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
+
+var ErrNoQueuedReview = errors.New("no queued review")
 
 type MongoStore struct {
 	client     *mongo.Client
@@ -81,6 +84,53 @@ func (s *MongoStore) ListActiveReviews(ctx context.Context) ([]domain.Review, er
 	return reviews, nil
 }
 
+func (s *MongoStore) ClaimNextReview(ctx context.Context, workerID string, staleBefore time.Time) (domain.Review, error) {
+	activeStatuses := []domain.ReviewStatus{
+		domain.ReviewStatusRunning,
+		domain.ReviewStatusCloning,
+		domain.ReviewStatusFetchingBase,
+		domain.ReviewStatusDiffing,
+		domain.ReviewStatusReviewing,
+	}
+	now := time.Now().UTC()
+	filter := bson.M{
+		"$or": bson.A{
+			bson.M{"status": domain.ReviewStatusQueued},
+			bson.M{
+				"status": bson.M{"$in": activeStatuses},
+				"$or": bson.A{
+					bson.M{"locked_at": bson.M{"$lt": staleBefore}},
+					bson.M{"locked_at": bson.M{"$exists": false}},
+				},
+			},
+		},
+	}
+	update := bson.M{
+		"$set": bson.M{
+			"status":     domain.ReviewStatusRunning,
+			"locked_by":  workerID,
+			"locked_at":  now,
+			"updated_at": now,
+		},
+		"$inc": bson.M{"attempts": 1},
+	}
+
+	var review domain.Review
+	err := s.collection.FindOneAndUpdate(
+		ctx,
+		filter,
+		update,
+		options.FindOneAndUpdate().SetSort(bson.D{{Key: "created_at", Value: 1}}).SetReturnDocument(options.After),
+	).Decode(&review)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Review{}, ErrNoQueuedReview
+	}
+	if err != nil {
+		return domain.Review{}, fmt.Errorf("claim next review: %w", err)
+	}
+	return review, nil
+}
+
 func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, error) {
 	var review domain.Review
 	if err := s.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&review); err != nil {
@@ -91,6 +141,16 @@ func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, e
 
 func (s *MongoStore) MarkStatus(ctx context.Context, id string, status domain.ReviewStatus) error {
 	return s.update(ctx, id, bson.M{"status": status, "updated_at": time.Now().UTC()})
+}
+
+func (s *MongoStore) RefreshLock(ctx context.Context, id, workerID string) error {
+	now := time.Now().UTC()
+	if _, err := s.collection.UpdateOne(ctx, bson.M{"_id": id, "locked_by": workerID}, bson.M{
+		"$set": bson.M{"locked_at": now, "updated_at": now},
+	}); err != nil {
+		return fmt.Errorf("refresh review lock: %w", err)
+	}
+	return nil
 }
 
 func (s *MongoStore) AppendRunnerLog(ctx context.Context, id, entry string) error {
@@ -105,23 +165,35 @@ func (s *MongoStore) AppendRunnerLog(ctx context.Context, id, entry string) erro
 
 func (s *MongoStore) MarkDone(ctx context.Context, id, report string) error {
 	now := time.Now().UTC()
-	return s.update(ctx, id, bson.M{
-		"status":       domain.ReviewStatusDone,
-		"report_md":    report,
-		"updated_at":   now,
-		"completed_at": now,
-		"error":        "",
-	})
+	if _, err := s.collection.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+		"$set": bson.M{
+			"status":       domain.ReviewStatusDone,
+			"report_md":    report,
+			"updated_at":   now,
+			"completed_at": now,
+			"error":        "",
+		},
+		"$unset": bson.M{"locked_by": "", "locked_at": ""},
+	}); err != nil {
+		return fmt.Errorf("mark review done: %w", err)
+	}
+	return nil
 }
 
 func (s *MongoStore) MarkFailed(ctx context.Context, id, message string) error {
 	now := time.Now().UTC()
-	return s.update(ctx, id, bson.M{
-		"status":       domain.ReviewStatusFailed,
-		"error":        message,
-		"updated_at":   now,
-		"completed_at": now,
-	})
+	if _, err := s.collection.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+		"$set": bson.M{
+			"status":       domain.ReviewStatusFailed,
+			"error":        message,
+			"updated_at":   now,
+			"completed_at": now,
+		},
+		"$unset": bson.M{"locked_by": "", "locked_at": ""},
+	}); err != nil {
+		return fmt.Errorf("mark review failed: %w", err)
+	}
+	return nil
 }
 
 func (s *MongoStore) update(ctx context.Context, id string, set bson.M) error {
