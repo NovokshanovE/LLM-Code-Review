@@ -1,0 +1,9 @@
+.cache/
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+data/reviews/*
+!data/reviews/.gitkeep
+config/*.local.json

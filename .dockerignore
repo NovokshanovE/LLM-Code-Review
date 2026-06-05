@@ -1,0 +1,8 @@
+.env
+.env.*
+.cache
+config/*.local.json
+data/reviews
+dist
+node_modules
+.git

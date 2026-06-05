@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "providerId": "internal-review",
+      "modelId": "review-model",
+      "label": "Internal Review Model",
+      "baseUrl": "https://llm.example.internal/v1",
+      "apiKey": "replace-with-local-secret-or-empty",
+      "timeoutMs": 600000
+    }
+  ]
+}
