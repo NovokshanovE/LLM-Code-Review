@@ -200,7 +200,11 @@ textarea {
 }
 
 .status-dot.running,
-.status-dot.queued {
+.status-dot.queued,
+.status-dot.cloning,
+.status-dot.fetching_base,
+.status-dot.diffing,
+.status-dot.reviewing {
   background: #b7791f;
 }
 
@@ -266,7 +270,11 @@ textarea {
 }
 
 .status-badge.queued,
-.status-badge.running {
+.status-badge.running,
+.status-badge.cloning,
+.status-badge.fetching_base,
+.status-badge.diffing,
+.status-badge.reviewing {
   background: #fff4d6;
   color: #92400e;
 }

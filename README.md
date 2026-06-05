@@ -96,8 +96,17 @@ Backend читает:
   - `task` - один `.md`
   - `styleFiles` - несколько `.md`
 
+## Статусы прогона
+
+- `queued` - задача создана и ожидает фоновой обработки.
+- `cloning` - runner клонирует review-ветку.
+- `fetching_base` - runner загружает base branch.
+- `diffing` - runner вычисляет merge-base и diff всей ветки.
+- `reviewing` - LLM анализирует diff и входные требования.
+- `done` - отчет готов.
+- `failed` - прогон завершился ошибкой.
+
 ## UI
 
 ### Выбор репозитория, ветки и задачм
 ![alt text](images/image.png)
-

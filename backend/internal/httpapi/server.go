@@ -132,14 +132,15 @@ func (s *Server) runReview(id string, model config.Model) {
 		s.logger.Error("load review", "id", id, "error", err)
 		return
 	}
-	if err := s.store.MarkRunning(ctx, id); err != nil {
-		s.logger.Error("mark review running", "id", id, "error", err)
-		return
-	}
-
-	snapshot, err := s.runner.Prepare(ctx, id, review.RepoURL, review.Branch, review.BaseBranch)
+	snapshot, err := s.runner.Prepare(ctx, id, review.RepoURL, review.Branch, review.BaseBranch, func(stage runner.Stage) error {
+		return s.store.MarkStatus(ctx, id, reviewStatusFromRunnerStage(stage))
+	})
 	if err != nil {
 		s.markFailed(ctx, id, err)
+		return
+	}
+	if err := s.store.MarkStatus(ctx, id, domain.ReviewStatusReviewing); err != nil {
+		s.logger.Error("mark review reviewing", "id", id, "error", err)
 		return
 	}
 	report, err := s.agent.Review(ctx, model, review, snapshot)
@@ -149,6 +150,19 @@ func (s *Server) runReview(id string, model config.Model) {
 	}
 	if err := s.store.MarkDone(ctx, id, report); err != nil {
 		s.logger.Error("mark review done", "id", id, "error", err)
+	}
+}
+
+func reviewStatusFromRunnerStage(stage runner.Stage) domain.ReviewStatus {
+	switch stage {
+	case runner.StageCloning:
+		return domain.ReviewStatusCloning
+	case runner.StageFetchingBase:
+		return domain.ReviewStatusFetchingBase
+	case runner.StageDiffing:
+		return domain.ReviewStatusDiffing
+	default:
+		return domain.ReviewStatusRunning
 	}
 }
 

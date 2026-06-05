@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { AlertCircle, CheckCircle2, Clock3, FileText, GitBranch, History, Play, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import "./styles.css";
 
-type ReviewStatus = "queued" | "running" | "done" | "failed";
+type ReviewStatus = "queued" | "running" | "cloning" | "fetching_base" | "diffing" | "reviewing" | "done" | "failed";
 
 type Model = {
   providerId: string;
@@ -36,9 +36,26 @@ type Review = {
 
 const statusLabel: Record<ReviewStatus, string> = {
   queued: "В очереди",
-  running: "Анализ",
+  running: "Выполняется",
+  cloning: "Клонирование",
+  fetching_base: "Загрузка base",
+  diffing: "Подготовка diff",
+  reviewing: "LLM-анализ",
   done: "Готово",
   failed: "Ошибка"
+};
+
+const activeStatuses = new Set<ReviewStatus>(["queued", "running", "cloning", "fetching_base", "diffing", "reviewing"]);
+
+const statusDescription: Record<ReviewStatus, string> = {
+  queued: "Задача ожидает запуска.",
+  running: "Задача выполняется.",
+  cloning: "Runner клонирует репозиторий и переключается на ветку.",
+  fetching_base: "Runner загружает base branch для расчета diff всей ветки.",
+  diffing: "Runner вычисляет merge-base и собирает diff.",
+  reviewing: "Модель анализирует diff, задачу и правила команды.",
+  done: "Отчет готов.",
+  failed: "Прогон завершился ошибкой."
 };
 
 function normalizeReportMarkdown(report: string) {
@@ -76,7 +93,7 @@ function App() {
   }, [models, modelKey]);
 
   useEffect(() => {
-    const hasActiveReview = reviews.some((review) => review.status === "queued" || review.status === "running");
+    const hasActiveReview = reviews.some((review) => activeStatuses.has(review.status));
     if (!hasActiveReview) {
       return;
     }
@@ -289,7 +306,7 @@ function App() {
               ) : selectedReview.status === "failed" ? null : (
                 <div className="empty-report">
                   <Clock3 size={32} />
-                  <span>{selectedReview.status === "queued" ? "Задача ожидает запуска агента." : "Агент анализирует diff и требования."}</span>
+                  <span>{statusDescription[selectedReview.status]}</span>
                 </div>
               )}
             </article>

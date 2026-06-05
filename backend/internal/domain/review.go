@@ -5,10 +5,14 @@ import "time"
 type ReviewStatus string
 
 const (
-	ReviewStatusQueued  ReviewStatus = "queued"
-	ReviewStatusRunning ReviewStatus = "running"
-	ReviewStatusDone    ReviewStatus = "done"
-	ReviewStatusFailed  ReviewStatus = "failed"
+	ReviewStatusQueued       ReviewStatus = "queued"
+	ReviewStatusRunning      ReviewStatus = "running"
+	ReviewStatusCloning      ReviewStatus = "cloning"
+	ReviewStatusFetchingBase ReviewStatus = "fetching_base"
+	ReviewStatusDiffing      ReviewStatus = "diffing"
+	ReviewStatusReviewing    ReviewStatus = "reviewing"
+	ReviewStatusDone         ReviewStatus = "done"
+	ReviewStatusFailed       ReviewStatus = "failed"
 )
 
 type UploadedFile struct {

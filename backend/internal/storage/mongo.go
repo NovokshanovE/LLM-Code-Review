@@ -67,8 +67,8 @@ func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, e
 	return review, nil
 }
 
-func (s *MongoStore) MarkRunning(ctx context.Context, id string) error {
-	return s.update(ctx, id, bson.M{"status": domain.ReviewStatusRunning, "updated_at": time.Now().UTC()})
+func (s *MongoStore) MarkStatus(ctx context.Context, id string, status domain.ReviewStatus) error {
+	return s.update(ctx, id, bson.M{"status": status, "updated_at": time.Now().UTC()})
 }
 
 func (s *MongoStore) MarkDone(ctx context.Context, id, report string) error {
