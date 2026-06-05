@@ -59,6 +59,28 @@ func (s *MongoStore) ListReviews(ctx context.Context) ([]domain.Review, error) {
 	return reviews, nil
 }
 
+func (s *MongoStore) ListActiveReviews(ctx context.Context) ([]domain.Review, error) {
+	activeStatuses := []domain.ReviewStatus{
+		domain.ReviewStatusQueued,
+		domain.ReviewStatusRunning,
+		domain.ReviewStatusCloning,
+		domain.ReviewStatusFetchingBase,
+		domain.ReviewStatusDiffing,
+		domain.ReviewStatusReviewing,
+	}
+	cursor, err := s.collection.Find(ctx, bson.M{"status": bson.M{"$in": activeStatuses}}, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find active reviews: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	reviews := make([]domain.Review, 0)
+	if err := cursor.All(ctx, &reviews); err != nil {
+		return nil, fmt.Errorf("decode active reviews: %w", err)
+	}
+	return reviews, nil
+}
+
 func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, error) {
 	var review domain.Review
 	if err := s.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&review); err != nil {
@@ -69,6 +91,16 @@ func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, e
 
 func (s *MongoStore) MarkStatus(ctx context.Context, id string, status domain.ReviewStatus) error {
 	return s.update(ctx, id, bson.M{"status": status, "updated_at": time.Now().UTC()})
+}
+
+func (s *MongoStore) AppendRunnerLog(ctx context.Context, id, entry string) error {
+	if _, err := s.collection.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+		"$push": bson.M{"runner_log": entry},
+		"$set":  bson.M{"updated_at": time.Now().UTC()},
+	}); err != nil {
+		return fmt.Errorf("append runner log: %w", err)
+	}
+	return nil
 }
 
 func (s *MongoStore) MarkDone(ctx context.Context, id, report string) error {

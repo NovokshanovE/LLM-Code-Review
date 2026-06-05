@@ -298,7 +298,8 @@ textarea {
   font-size: 13px;
 }
 
-.run-inputs {
+.run-inputs,
+.run-log {
   width: min(100%, 1120px);
   padding: 22px 36px 0;
 }
@@ -353,6 +354,18 @@ textarea {
   border-radius: 6px;
   color: #667085;
   background: #fbfcfe;
+}
+
+.runner-log-output {
+  max-height: 320px;
+  margin: 0;
+  overflow: auto;
+  padding: 16px;
+  border-radius: 6px;
+  background: #111827;
+  color: #e5e7eb;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .report {
@@ -441,6 +454,7 @@ textarea {
 
   .meta-strip,
   .run-inputs,
+  .run-log,
   .report {
     padding-left: 20px;
     padding-right: 20px;

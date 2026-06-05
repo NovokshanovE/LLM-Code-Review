@@ -36,7 +36,7 @@ func NewDockerRunner(image, root, network, certsPath, sshPath string, sslVerify 
 	return &DockerRunner{image: image, root: root, network: network, certsPath: certsPath, sshPath: sshPath, sslVerify: sslVerify}
 }
 
-func (r *DockerRunner) Prepare(ctx context.Context, reviewID, repoURL, branch, baseBranch string, onStage func(Stage) error) (Snapshot, error) {
+func (r *DockerRunner) Prepare(ctx context.Context, reviewID, repoURL, branch, baseBranch string, onStage func(Stage) error, onLog func(string) error) (Snapshot, error) {
 	workDir := filepath.Join(r.root, reviewID)
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return Snapshot{}, fmt.Errorf("create review workdir: %w", err)
@@ -55,18 +55,35 @@ func (r *DockerRunner) Prepare(ctx context.Context, reviewID, repoURL, branch, b
 	if err := notifyStage(onStage, StageCloning); err != nil {
 		return Snapshot{}, err
 	}
-	if err := r.runContainer(ctx, workDir, env, "set -eu\ngit clone --depth 100 --branch \"$BRANCH\" --single-branch \"$REPO_URL\" repo"); err != nil {
+	if err := notifyLog(onLog, "== cloning ==\nCloning review branch."); err != nil {
+		return Snapshot{}, err
+	}
+	output, err := r.runContainer(ctx, workDir, env, "set -eu\ngit clone --depth 100 --branch \"$BRANCH\" --single-branch \"$REPO_URL\" repo")
+	if err != nil {
 		return Snapshot{}, fmt.Errorf("clone repository: %w", err)
+	}
+	if err := notifyCommandOutput(onLog, output); err != nil {
+		return Snapshot{}, err
 	}
 
 	if err := notifyStage(onStage, StageFetchingBase); err != nil {
 		return Snapshot{}, err
 	}
-	if err := r.runContainer(ctx, workDir, env, "set -eu\ncd repo\ngit fetch origin \"$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH\" --depth 100"); err != nil {
+	if err := notifyLog(onLog, "== fetching_base ==\nFetching base branch."); err != nil {
+		return Snapshot{}, err
+	}
+	output, err = r.runContainer(ctx, workDir, env, "set -eu\ncd repo\ngit fetch origin \"$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH\" --depth 100")
+	if err != nil {
 		return Snapshot{}, fmt.Errorf("fetch base branch: %w", err)
+	}
+	if err := notifyCommandOutput(onLog, output); err != nil {
+		return Snapshot{}, err
 	}
 
 	if err := notifyStage(onStage, StageDiffing); err != nil {
+		return Snapshot{}, err
+	}
+	if err := notifyLog(onLog, "== diffing ==\nCalculating merge-base and branch diff."); err != nil {
 		return Snapshot{}, err
 	}
 	diffScript := strings.Join([]string{
@@ -77,8 +94,12 @@ func (r *DockerRunner) Prepare(ctx context.Context, reviewID, repoURL, branch, b
 		"git diff --find-renames \"$MERGE_BASE..HEAD\" > /work/diff.patch",
 		"git ls-files > /work/tree.txt",
 	}, "\n")
-	if err := r.runContainer(ctx, workDir, env, diffScript); err != nil {
+	output, err = r.runContainer(ctx, workDir, env, diffScript)
+	if err != nil {
 		return Snapshot{}, fmt.Errorf("create branch diff: %w", err)
+	}
+	if err := notifyCommandOutput(onLog, output); err != nil {
+		return Snapshot{}, err
 	}
 
 	diff, err := os.ReadFile(filepath.Join(workDir, "diff.patch"))
@@ -103,6 +124,24 @@ func notifyStage(onStage func(Stage) error, stage Stage) error {
 	return nil
 }
 
+func notifyLog(onLog func(string) error, entry string) error {
+	if onLog == nil {
+		return nil
+	}
+	if err := onLog(entry); err != nil {
+		return fmt.Errorf("append runner log: %w", err)
+	}
+	return nil
+}
+
+func notifyCommandOutput(onLog func(string) error, output string) error {
+	output = strings.TrimSpace(output)
+	if output == "" {
+		output = "Command completed without output."
+	}
+	return notifyLog(onLog, output)
+}
+
 func cleanWorkDir(workDir string) error {
 	paths := []string{
 		filepath.Join(workDir, "repo"),
@@ -117,7 +156,7 @@ func cleanWorkDir(workDir string) error {
 	return nil
 }
 
-func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map[string]string, script string) error {
+func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map[string]string, script string) (string, error) {
 	args := []string{
 		"run", "--rm",
 		"--entrypoint", "/bin/sh",
@@ -147,7 +186,7 @@ func (r *DockerRunner) runContainer(ctx context.Context, workDir string, env map
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("run repository container: %w: %s", err, string(output))
+		return string(output), fmt.Errorf("run repository container: %w: %s", err, string(output))
 	}
-	return nil
+	return string(output), nil
 }

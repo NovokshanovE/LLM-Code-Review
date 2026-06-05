@@ -55,6 +55,11 @@ func main() {
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	resumeCtx, resumeCancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := api.ResumeActiveReviews(resumeCtx); err != nil {
+		logger.Error("resume active reviews", "error", err)
+	}
+	resumeCancel()
 
 	go func() {
 		logger.Info("server started", "addr", cfg.Addr)

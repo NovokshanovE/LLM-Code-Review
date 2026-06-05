@@ -35,6 +35,7 @@ type Review struct {
 	StyleFiles  []UploadedFile `bson:"style_files" json:"styleFiles"`
 	Model       ModelRef       `bson:"model" json:"model"`
 	Status      ReviewStatus   `bson:"status" json:"status"`
+	RunnerLog   []string       `bson:"runner_log" json:"runnerLog"`
 	ReportMD    string         `bson:"report_md" json:"reportMd"`
 	Error       string         `bson:"error,omitempty" json:"error,omitempty"`
 	CreatedAt   time.Time      `bson:"created_at" json:"createdAt"`

@@ -27,6 +27,7 @@ type Review = {
   styleFiles: UploadedFile[];
   model: Model;
   status: ReviewStatus;
+  runnerLog?: string[];
   reportMd: string;
   error?: string;
   createdAt: string;
@@ -35,7 +36,7 @@ type Review = {
 };
 
 const statusLabel: Record<ReviewStatus, string> = {
-  queued: "В очереди",
+  queued: "Ожидает запуска",
   running: "Выполняется",
   cloning: "Клонирование",
   fetching_base: "Загрузка base",
@@ -48,7 +49,7 @@ const statusLabel: Record<ReviewStatus, string> = {
 const activeStatuses = new Set<ReviewStatus>(["queued", "running", "cloning", "fetching_base", "diffing", "reviewing"]);
 
 const statusDescription: Record<ReviewStatus, string> = {
-  queued: "Задача ожидает запуска.",
+  queued: "Backend создал прогон и ожидает старта фоновой обработки.",
   running: "Задача выполняется.",
   cloning: "Runner клонирует репозиторий и переключается на ветку.",
   fetching_base: "Runner загружает base branch для расчета diff всей ветки.",
@@ -298,6 +299,16 @@ function App() {
                   <div className="muted-note">Стиль команды для этого прогона не задавался.</div>
                 )}
               </div>
+            </section>
+            <section className="run-log">
+              <div className="section-heading">
+                <h3>Лог выполнения</h3>
+              </div>
+              {(selectedReview.runnerLog ?? []).length > 0 ? (
+                <pre className="runner-log-output">{selectedReview.runnerLog?.join("\n\n")}</pre>
+              ) : (
+                <div className="muted-note">Лог выполнения пока пуст.</div>
+              )}
             </section>
             <article className="report">
               {selectedReview.status === "failed" && <pre className="failure">{selectedReview.error}</pre>}

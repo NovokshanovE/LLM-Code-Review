@@ -39,6 +39,30 @@ func (s *Server) Handler() http.Handler {
 	return withCORS(mux)
 }
 
+func (s *Server) ResumeActiveReviews(ctx context.Context) error {
+	reviews, err := s.store.ListActiveReviews(ctx)
+	if err != nil {
+		return err
+	}
+	for _, review := range reviews {
+		model, ok := s.cfg.FindModel(review.Model.ProviderID, review.Model.ModelID)
+		if !ok {
+			if markErr := s.store.MarkFailed(ctx, review.ID, fmt.Sprintf("unknown model %s/%s", review.Model.ProviderID, review.Model.ModelID)); markErr != nil {
+				return markErr
+			}
+			continue
+		}
+		if err := s.store.AppendRunnerLog(ctx, review.ID, "Backend startup picked up unfinished review job."); err != nil {
+			return err
+		}
+		go s.runReview(review.ID, model)
+	}
+	if len(reviews) > 0 {
+		s.logger.Info("resumed active reviews", "count", len(reviews))
+	}
+	return nil
+}
+
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.cfg.Models)
 }
@@ -111,6 +135,7 @@ func (s *Server) handleCreateReview(w http.ResponseWriter, r *http.Request) {
 			Label:      model.Label,
 		},
 		Status:    domain.ReviewStatusQueued,
+		RunnerLog: []string{"Review job created. Waiting for background execution."},
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -132,8 +157,14 @@ func (s *Server) runReview(id string, model config.Model) {
 		s.logger.Error("load review", "id", id, "error", err)
 		return
 	}
+	if err := s.store.AppendRunnerLog(ctx, id, "Review job started."); err != nil {
+		s.logger.Error("append runner log", "id", id, "error", err)
+		return
+	}
 	snapshot, err := s.runner.Prepare(ctx, id, review.RepoURL, review.Branch, review.BaseBranch, func(stage runner.Stage) error {
 		return s.store.MarkStatus(ctx, id, reviewStatusFromRunnerStage(stage))
+	}, func(entry string) error {
+		return s.store.AppendRunnerLog(ctx, id, entry)
 	})
 	if err != nil {
 		s.markFailed(ctx, id, err)
@@ -143,9 +174,17 @@ func (s *Server) runReview(id string, model config.Model) {
 		s.logger.Error("mark review reviewing", "id", id, "error", err)
 		return
 	}
+	if err := s.store.AppendRunnerLog(ctx, id, "== reviewing ==\nSending diff and requirements to the selected model."); err != nil {
+		s.logger.Error("append runner log", "id", id, "error", err)
+		return
+	}
 	report, err := s.agent.Review(ctx, model, review, snapshot)
 	if err != nil {
 		s.markFailed(ctx, id, err)
+		return
+	}
+	if err := s.store.AppendRunnerLog(ctx, id, "LLM review completed."); err != nil {
+		s.logger.Error("append runner log", "id", id, "error", err)
 		return
 	}
 	if err := s.store.MarkDone(ctx, id, report); err != nil {
@@ -168,6 +207,9 @@ func reviewStatusFromRunnerStage(stage runner.Stage) domain.ReviewStatus {
 
 func (s *Server) markFailed(ctx context.Context, id string, err error) {
 	s.logger.Error("review failed", "id", id, "error", err)
+	if logErr := s.store.AppendRunnerLog(ctx, id, "ERROR: "+err.Error()); logErr != nil {
+		s.logger.Error("append runner failure log", "id", id, "error", logErr)
+	}
 	if markErr := s.store.MarkFailed(ctx, id, err.Error()); markErr != nil {
 		s.logger.Error("mark review failed", "id", id, "error", markErr)
 	}
