@@ -95,3 +95,9 @@ Backend читает:
   - `modelId`
   - `task` - один `.md`
   - `styleFiles` - несколько `.md`
+
+## UI
+
+### Выбор репозитория, ветки и задачм
+![alt text](images/image.png)
+
