@@ -141,6 +141,27 @@ textarea {
   cursor: pointer;
 }
 
+.danger-button,
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid #fecdd3;
+  border-radius: 6px;
+  background: #fff7f6;
+  color: #b42318;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.icon-button {
+  width: 34px;
+  padding: 0;
+}
+
 .spin {
   animation: spin 1s linear infinite;
 }
@@ -160,9 +181,16 @@ textarea {
 .history-title {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   margin-top: 8px;
   font-weight: 800;
+}
+
+.history-title span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .history-list {
@@ -212,7 +240,8 @@ textarea {
   background: #0f766e;
 }
 
-.status-dot.failed {
+.status-dot.failed,
+.status-dot.cancelled {
   background: #c2410c;
 }
 
@@ -242,6 +271,13 @@ textarea {
   gap: 24px;
   padding: 30px 36px 18px;
   border-bottom: 1px solid #e4e8ee;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 .repo-line {
@@ -284,7 +320,8 @@ textarea {
   color: #08705f;
 }
 
-.status-badge.failed {
+.status-badge.failed,
+.status-badge.cancelled {
   background: #ffe6df;
   color: #b42318;
 }
@@ -450,6 +487,11 @@ textarea {
   .review-header {
     flex-direction: column;
     padding: 24px 20px 14px;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .meta-strip,

@@ -13,6 +13,7 @@ const (
 	ReviewStatusReviewing    ReviewStatus = "reviewing"
 	ReviewStatusDone         ReviewStatus = "done"
 	ReviewStatusFailed       ReviewStatus = "failed"
+	ReviewStatusCancelled    ReviewStatus = "cancelled"
 )
 
 type UploadedFile struct {

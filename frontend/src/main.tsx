@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, CheckCircle2, Clock3, FileText, GitBranch, History, Play, RefreshCw, RotateCcw, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock3, FileText, GitBranch, History, Play, RefreshCw, RotateCcw, Trash2, Upload, XCircle } from "lucide-react";
 import "./styles.css";
 
-type ReviewStatus = "queued" | "running" | "cloning" | "fetching_base" | "diffing" | "reviewing" | "done" | "failed";
+type ReviewStatus = "queued" | "running" | "cloning" | "fetching_base" | "diffing" | "reviewing" | "done" | "failed" | "cancelled";
 
 type Model = {
   providerId: string;
@@ -43,7 +43,8 @@ const statusLabel: Record<ReviewStatus, string> = {
   diffing: "Подготовка diff",
   reviewing: "LLM-анализ",
   done: "Готово",
-  failed: "Ошибка"
+  failed: "Ошибка",
+  cancelled: "Отменено"
 };
 
 const activeStatuses = new Set<ReviewStatus>(["queued", "running", "cloning", "fetching_base", "diffing", "reviewing"]);
@@ -56,7 +57,8 @@ const statusDescription: Record<ReviewStatus, string> = {
   diffing: "Runner вычисляет merge-base и собирает diff.",
   reviewing: "Модель анализирует diff, задачу и стиль кода.",
   done: "Отчет готов.",
-  failed: "Прогон завершился ошибкой."
+  failed: "Прогон завершился ошибкой.",
+  cancelled: "Прогон отменен."
 };
 
 function normalizeReportMarkdown(report: string) {
@@ -159,6 +161,51 @@ function App() {
     }
   }
 
+  async function cancelReview(review: Review) {
+    setError("");
+    try {
+      const response = await fetch(`/api/reviews/${review.id}/cancel`, { method: "POST" });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.error ?? "Не удалось отменить прогон.");
+      }
+      await loadReviews();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось отменить прогон.");
+    }
+  }
+
+  async function deleteReview(review: Review) {
+    setError("");
+    try {
+      const response = await fetch(`/api/reviews/${review.id}`, { method: "DELETE" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error ?? "Не удалось удалить прогон.");
+      }
+      if (selectedId === review.id) {
+        setSelectedId("");
+      }
+      await loadReviews();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось удалить прогон.");
+    }
+  }
+
+  async function cleanupOldReviews() {
+    setError("");
+    try {
+      const response = await fetch("/api/reviews/cleanup?days=30", { method: "POST" });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.error ?? "Не удалось очистить старые прогоны.");
+      }
+      await loadReviews();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось очистить старые прогоны.");
+    }
+  }
+
   function reuseReviewInput(review: Review) {
     setRepoUrl(review.repoUrl);
     setBranch(review.branch);
@@ -243,8 +290,13 @@ function App() {
         </form>
 
         <div className="history-title">
-          <History size={18} />
-          История
+          <span>
+            <History size={18} />
+            История
+          </span>
+          <button className="icon-button" type="button" title="Удалить завершенные прогоны старше 30 дней" onClick={cleanupOldReviews}>
+            <Trash2 size={16} />
+          </button>
         </div>
         <div className="history-list">
           {reviews.map((review) => (
@@ -268,7 +320,20 @@ function App() {
                 </div>
                 <h2>{selectedReview.branch}</h2>
               </div>
-              <StatusBadge status={selectedReview.status} />
+              <div className="header-actions">
+                {activeStatuses.has(selectedReview.status) ? (
+                  <button className="danger-button" type="button" onClick={() => cancelReview(selectedReview)}>
+                    <XCircle size={16} />
+                    Отменить
+                  </button>
+                ) : (
+                  <button className="danger-button" type="button" onClick={() => deleteReview(selectedReview)}>
+                    <Trash2 size={16} />
+                    Удалить
+                  </button>
+                )}
+                <StatusBadge status={selectedReview.status} />
+              </div>
             </header>
             <div className="meta-strip">
               <span>Base: {selectedReview.baseBranch}</span>
@@ -331,7 +396,7 @@ function App() {
 }
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
-  const Icon = status === "done" ? CheckCircle2 : status === "failed" ? AlertCircle : Clock3;
+  const Icon = status === "done" ? CheckCircle2 : status === "failed" || status === "cancelled" ? AlertCircle : Clock3;
   return (
     <div className={`status-badge ${status}`}>
       <Icon size={18} />

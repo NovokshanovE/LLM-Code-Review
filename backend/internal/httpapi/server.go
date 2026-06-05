@@ -10,7 +10,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"review-platform/backend/internal/agent"
@@ -33,10 +36,20 @@ type Server struct {
 	runner *runner.DockerRunner
 	agent  *agent.OpenAICompatibleAgent
 	logger *slog.Logger
+
+	activeMu      sync.Mutex
+	activeCancels map[string]context.CancelFunc
 }
 
 func NewServer(cfg config.Config, store *storage.MongoStore, runner *runner.DockerRunner, agent *agent.OpenAICompatibleAgent, logger *slog.Logger) *Server {
-	return &Server{cfg: cfg, store: store, runner: runner, agent: agent, logger: logger}
+	return &Server{
+		cfg:           cfg,
+		store:         store,
+		runner:        runner,
+		agent:         agent,
+		logger:        logger,
+		activeCancels: make(map[string]context.CancelFunc),
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -45,6 +58,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/reviews", s.handleListReviews)
 	mux.HandleFunc("POST /api/reviews", s.handleCreateReview)
 	mux.HandleFunc("GET /api/reviews/{id}", s.handleGetReview)
+	mux.HandleFunc("POST /api/reviews/{id}/cancel", s.handleCancelReview)
+	mux.HandleFunc("DELETE /api/reviews/{id}", s.handleDeleteReview)
+	mux.HandleFunc("POST /api/reviews/cleanup", s.handleCleanupReviews)
 	return withCORS(mux)
 }
 
@@ -68,6 +84,82 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, review)
+}
+
+func (s *Server) handleCancelReview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.CancelReview(r.Context(), id); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, storage.ErrReviewNotCancellable) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
+		return
+	}
+	s.cancelActiveReview(id)
+	writeJSON(w, http.StatusOK, map[string]string{"status": string(domain.ReviewStatusCancelled)})
+}
+
+func (s *Server) handleDeleteReview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	review, err := s.store.GetReview(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if isActiveReviewStatus(review.Status) {
+		writeError(w, http.StatusConflict, fmt.Errorf("cancel active review before deleting it"))
+		return
+	}
+	if s.isActiveReviewInMemory(id) {
+		writeError(w, http.StatusConflict, fmt.Errorf("review is still stopping"))
+		return
+	}
+	if err := s.removeReviewArtifacts(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if err := s.store.DeleteReview(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCleanupReviews(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	if rawDays := r.URL.Query().Get("days"); rawDays != "" {
+		parsed, err := strconv.Atoi(rawDays)
+		if err != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("days must be a non-negative integer"))
+			return
+		}
+		days = parsed
+	}
+
+	before := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+	reviews, err := s.store.ListCompletedBefore(r.Context(), before)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	deleted := 0
+	for _, review := range reviews {
+		if s.isActiveReviewInMemory(review.ID) {
+			continue
+		}
+		if err := s.removeReviewArtifacts(review.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if err := s.store.DeleteReview(r.Context(), review.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		deleted++
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
 func (s *Server) handleCreateReview(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +288,11 @@ func hostname() string {
 
 func (s *Server) runReview(parent context.Context, workerID, id string, model config.Model) {
 	ctx, cancel := context.WithTimeout(parent, reviewTimeout)
-	defer cancel()
+	s.registerActiveReview(id, cancel)
+	defer func() {
+		s.unregisterActiveReview(id)
+		cancel()
+	}()
 	stopHeartbeat := s.startLockHeartbeat(ctx, workerID, id)
 	defer stopHeartbeat()
 
@@ -205,11 +301,20 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 		s.logger.Error("load review", "id", id, "error", err)
 		return
 	}
+	if review.Status == domain.ReviewStatusCancelled {
+		return
+	}
 	if err := s.store.AppendRunnerLog(ctx, id, "Review job started."); err != nil {
 		s.logger.Error("append runner log", "id", id, "error", err)
 		return
 	}
 	snapshot, err := s.runner.Prepare(ctx, id, review.RepoURL, review.Branch, review.BaseBranch, func(stage runner.Stage) error {
+		if cancelled, err := s.isReviewCancelled(ctx, id); err != nil || cancelled {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("review was cancelled")
+		}
 		return s.store.MarkStatus(ctx, id, reviewStatusFromRunnerStage(stage))
 	}, func(entry string) error {
 		return s.store.AppendRunnerLog(ctx, id, entry)
@@ -219,7 +324,16 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 			s.logger.Info("review interrupted", "id", id, "error", ctx.Err())
 			return
 		}
+		if cancelled, checkErr := s.isReviewCancelled(ctx, id); checkErr == nil && cancelled {
+			return
+		}
 		s.markFailed(ctx, id, err)
+		return
+	}
+	if cancelled, err := s.isReviewCancelled(ctx, id); err != nil || cancelled {
+		if err != nil {
+			s.markFailed(ctx, id, err)
+		}
 		return
 	}
 	if err := s.store.MarkStatus(ctx, id, domain.ReviewStatusReviewing); err != nil {
@@ -236,7 +350,16 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 			s.logger.Info("review interrupted", "id", id, "error", ctx.Err())
 			return
 		}
+		if cancelled, checkErr := s.isReviewCancelled(ctx, id); checkErr == nil && cancelled {
+			return
+		}
 		s.markFailed(ctx, id, err)
+		return
+	}
+	if cancelled, err := s.isReviewCancelled(ctx, id); err != nil || cancelled {
+		if err != nil {
+			s.markFailed(ctx, id, err)
+		}
 		return
 	}
 	if err := s.store.AppendRunnerLog(ctx, id, "LLM review completed."); err != nil {
@@ -246,6 +369,41 @@ func (s *Server) runReview(parent context.Context, workerID, id string, model co
 	if err := s.store.MarkDone(ctx, id, report); err != nil {
 		s.logger.Error("mark review done", "id", id, "error", err)
 	}
+}
+
+func (s *Server) registerActiveReview(id string, cancel context.CancelFunc) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	s.activeCancels[id] = cancel
+}
+
+func (s *Server) unregisterActiveReview(id string) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	delete(s.activeCancels, id)
+}
+
+func (s *Server) cancelActiveReview(id string) {
+	s.activeMu.Lock()
+	cancel := s.activeCancels[id]
+	s.activeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) isActiveReviewInMemory(id string) bool {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	return s.activeCancels[id] != nil
+}
+
+func (s *Server) isReviewCancelled(ctx context.Context, id string) (bool, error) {
+	review, err := s.store.GetReview(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return review.Status == domain.ReviewStatusCancelled, nil
 }
 
 func (s *Server) startLockHeartbeat(ctx context.Context, workerID, id string) func() {
@@ -282,6 +440,20 @@ func reviewStatusFromRunnerStage(stage runner.Stage) domain.ReviewStatus {
 	}
 }
 
+func isActiveReviewStatus(status domain.ReviewStatus) bool {
+	switch status {
+	case domain.ReviewStatusQueued,
+		domain.ReviewStatusRunning,
+		domain.ReviewStatusCloning,
+		domain.ReviewStatusFetchingBase,
+		domain.ReviewStatusDiffing,
+		domain.ReviewStatusReviewing:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) markFailed(ctx context.Context, id string, err error) {
 	s.logger.Error("review failed", "id", id, "error", err)
 	if logErr := s.store.AppendRunnerLog(ctx, id, "ERROR: "+err.Error()); logErr != nil {
@@ -290,6 +462,27 @@ func (s *Server) markFailed(ctx context.Context, id string, err error) {
 	if markErr := s.store.MarkFailed(ctx, id, err.Error()); markErr != nil {
 		s.logger.Error("mark review failed", "id", id, "error", markErr)
 	}
+}
+
+func (s *Server) removeReviewArtifacts(id string) error {
+	if id == "" || strings.Contains(id, string(os.PathSeparator)) || id == "." || id == ".." {
+		return fmt.Errorf("invalid review id")
+	}
+	root, err := filepath.Abs(s.cfg.ReviewsRoot)
+	if err != nil {
+		return fmt.Errorf("resolve reviews root: %w", err)
+	}
+	target, err := filepath.Abs(filepath.Join(root, id))
+	if err != nil {
+		return fmt.Errorf("resolve review artifacts path: %w", err)
+	}
+	if target != filepath.Join(root, id) || !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+		return fmt.Errorf("review artifacts path escapes reviews root")
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return fmt.Errorf("remove review artifacts: %w", err)
+	}
+	return nil
 }
 
 func normalizeRepoURL(repoURL string) string {
@@ -386,7 +579,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

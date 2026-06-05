@@ -14,6 +14,7 @@ import (
 )
 
 var ErrNoQueuedReview = errors.New("no queued review")
+var ErrReviewNotCancellable = errors.New("review is not cancellable")
 
 type MongoStore struct {
 	client     *mongo.Client
@@ -58,6 +59,27 @@ func (s *MongoStore) ListReviews(ctx context.Context) ([]domain.Review, error) {
 	reviews := make([]domain.Review, 0)
 	if err := cursor.All(ctx, &reviews); err != nil {
 		return nil, fmt.Errorf("decode reviews: %w", err)
+	}
+	return reviews, nil
+}
+
+func (s *MongoStore) ListCompletedBefore(ctx context.Context, before time.Time) ([]domain.Review, error) {
+	cursor, err := s.collection.Find(ctx, bson.M{
+		"status": bson.M{"$in": []domain.ReviewStatus{
+			domain.ReviewStatusDone,
+			domain.ReviewStatusFailed,
+			domain.ReviewStatusCancelled,
+		}},
+		"updated_at": bson.M{"$lt": before},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find completed reviews: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	reviews := make([]domain.Review, 0)
+	if err := cursor.All(ctx, &reviews); err != nil {
+		return nil, fmt.Errorf("decode completed reviews: %w", err)
 	}
 	return reviews, nil
 }
@@ -139,8 +161,47 @@ func (s *MongoStore) GetReview(ctx context.Context, id string) (domain.Review, e
 	return review, nil
 }
 
+func (s *MongoStore) DeleteReview(ctx context.Context, id string) error {
+	if _, err := s.collection.DeleteOne(ctx, bson.M{"_id": id}); err != nil {
+		return fmt.Errorf("delete review: %w", err)
+	}
+	return nil
+}
+
 func (s *MongoStore) MarkStatus(ctx context.Context, id string, status domain.ReviewStatus) error {
 	return s.update(ctx, id, bson.M{"status": status, "updated_at": time.Now().UTC()})
+}
+
+func (s *MongoStore) CancelReview(ctx context.Context, id string) error {
+	now := time.Now().UTC()
+	filter := bson.M{
+		"_id": id,
+		"status": bson.M{"$in": []domain.ReviewStatus{
+			domain.ReviewStatusQueued,
+			domain.ReviewStatusRunning,
+			domain.ReviewStatusCloning,
+			domain.ReviewStatusFetchingBase,
+			domain.ReviewStatusDiffing,
+			domain.ReviewStatusReviewing,
+		}},
+	}
+	result, err := s.collection.UpdateOne(ctx, filter, bson.M{
+		"$set": bson.M{
+			"status":       domain.ReviewStatusCancelled,
+			"updated_at":   now,
+			"completed_at": now,
+			"error":        "",
+		},
+		"$unset": bson.M{"locked_by": "", "locked_at": ""},
+		"$push":  bson.M{"runner_log": "Cancellation requested."},
+	})
+	if err != nil {
+		return fmt.Errorf("cancel review: %w", err)
+	}
+	if result.MatchedCount == 0 {
+		return ErrReviewNotCancellable
+	}
+	return nil
 }
 
 func (s *MongoStore) RefreshLock(ctx context.Context, id, workerID string) error {
